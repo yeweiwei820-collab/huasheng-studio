@@ -1510,22 +1510,39 @@ async function renderTabExport(el, ctx, project) {
     if (noWaitBtn) noWaitBtn.disabled = true;
 
     try {
-      // Poll cloud render progress until ready (max ~6 minutes)
+      // Poll cloud render progress until ready (max ~12 minutes)
       let readyUrl = null;
-      for (let step = 0; step < 90; step++) {
+      let transientErrors = 0;
+      for (let step = 0; step < 65; step++) {
         const wr = await api(`/api/projects/${encodeURIComponent(pid)}/tasks/action`, {
           method: 'POST',
-          body: { action: 'wait', task: `export:${taskId}`, deadline: 4 },
+          body: { action: 'wait', task: `export:${taskId}`, deadline: 12 },
         });
         if (!wr.ok) {
+          const code = wr.error?.code;
+          const isTimeoutOrRetryable =
+            wr.exitCode === 5 ||
+            wr.exitCode === 75 ||
+            code === 'DEADLINE_EXCEEDED' ||
+            wr.error?.retryable === true;
+          if (isTimeoutOrRetryable && transientErrors < 12) {
+            transientErrors++;
+            setExportProgress(
+              Math.min(90, 12 + step * 3),
+              `云端正在合成 MP4（任务 ${taskId.slice(0, 10)}…，继续等待中）`,
+              false
+            );
+            continue;
+          }
           throw new Error(wr.error?.message || '查询导出进度失败');
         }
+        transientErrors = 0;
         const d = wr.data || {};
         if (d.failed) {
           throw new Error(d.summary || '云端导出失败');
         }
-        const pct = d.progress ?? Math.min(92, 10 + step * 3);
-        setExportProgress(pct, d.summary || `云端正在合成 MP4（任务 ${taskId}）…`, false);
+        const pct = d.progress ?? Math.min(92, 10 + step * 4);
+        setExportProgress(pct, d.summary || `云端正在合成 MP4（任务 ${taskId.slice(0, 10)}…）`, false);
         if (d.done || d.url) {
           readyUrl = d.url || null;
           break;
