@@ -390,6 +390,117 @@ function openPrefModal(ctx, existing, onDone) {
 // ══════════════════════════════════════════════════
 let voicesCache = null;
 
+function extractQuoteCredits(data) {
+  if (!data || typeof data !== 'object') return null;
+  const candidates = [
+    data.estimated_credits,
+    data.estimate,
+    data.point,
+    data.points,
+    data.cost?.estimate,
+    data.cost?.point,
+    data.cost,
+    data.credits,
+    data.price,
+  ];
+  for (const val of candidates) {
+    if (typeof val === 'number' && Number.isFinite(val)) return val;
+    if (typeof val === 'string' && val.trim() !== '' && !Number.isNaN(Number(val))) return Number(val);
+  }
+  return null;
+}
+
+function getVoicePriceInfo(v, quoteMap = null, hasPid = false) {
+  const q = quoteMap?.get(String(v.id));
+  if (q) {
+    if (q.credits === 0) {
+      return {
+        rank: 0,
+        isFree: true,
+        sortPrice: 0,
+        badgeHtml: `<span class="badge badge-success">免费 · 0 积分</span>`,
+      };
+    }
+    if (typeof q.credits === 'number') {
+      return {
+        rank: 2,
+        isFree: false,
+        sortPrice: q.credits,
+        badgeHtml: `<span class="badge badge-warning">重录 ${q.credits} 积分</span>`,
+      };
+    }
+  }
+
+  // Check if hs voice ls JSON directly includes explicit price/free fields
+  const rawPriceFields = [v.point, v.points, v.price, v.cost, v.credits, v.unit_price, v.fee];
+  const explicitPrice = rawPriceFields.find((x) => typeof x === 'number' && Number.isFinite(x));
+  const explicitFree = v.is_free === true || v.free === true || Boolean(v.free_reason) || explicitPrice === 0;
+
+  if (explicitFree) {
+    return {
+      rank: 0,
+      isFree: true,
+      sortPrice: 0,
+      badgeHtml: `<span class="badge badge-success">免费 · 0 积分${v.free_reason ? ` (${esc(v.free_reason)})` : ''}</span>`,
+    };
+  }
+
+  if (typeof explicitPrice === 'number' && explicitPrice > 0) {
+    return {
+      rank: 2,
+      isFree: false,
+      sortPrice: explicitPrice,
+      badgeHtml: `<span class="badge badge-warning">${explicitPrice} 积分${v.unit_price ? '/次' : ''}</span>`,
+    };
+  }
+
+  if (v.vip_only || v.is_vip) {
+    return {
+      rank: 2.5,
+      isFree: false,
+      sortPrice: 999,
+      badgeHtml: `<span class="badge badge-warning">会员 / 收费音色</span>`,
+    };
+  }
+
+  // Standard hs voice ls schema: stock voices (type 0) vs cloned (type 2)
+  if (v.type === 2) {
+    return {
+      rank: 1.8,
+      isFree: false,
+      sortPrice: 500,
+      badgeHtml: `<span class="badge badge-accent">克隆音色 · 按字数计费</span>`,
+    };
+  }
+
+  if (hasPid) {
+    return {
+      rank: v.is_default ? 0.5 : 1,
+      isFree: true,
+      sortPrice: 1,
+      badgeHtml: `<span class="badge badge-success">${v.is_default ? '默认 · 选配免费' : '官方基础 · 点查价'}</span>`,
+    };
+  }
+
+  return {
+    rank: v.is_default ? 0.5 : 1,
+    isFree: true,
+    sortPrice: 0,
+    badgeHtml: `<span class="badge badge-success">${v.is_default ? '免费选配 · 默认音色' : '免费选配 · 计入总报价'}</span>`,
+  };
+}
+
+function sortVoicesFreeFirst(voices, quoteMap = null, hasPid = false) {
+  return [...voices].sort((a, b) => {
+    const pa = getVoicePriceInfo(a, quoteMap, hasPid);
+    const pb = getVoicePriceInfo(b, quoteMap, hasPid);
+    if (pa.rank !== pb.rank) return pa.rank - pb.rank;
+    if (pa.sortPrice !== pb.sortPrice) return pa.sortPrice - pb.sortPrice;
+    if (Boolean(b.is_default) !== Boolean(a.is_default)) return b.is_default ? 1 : -1;
+    return 0;
+  });
+}
+
 async function getVoicesList(demo) {
   if (demo) return { ok: true, voices: DEMO_VOICES };
   if (voicesCache) return { ok: true, voices: voicesCache };
@@ -399,28 +510,52 @@ async function getVoicesList(demo) {
   return { ok: true, voices: voicesCache };
 }
 
-export async function openVoicePickerModal({ currentVoice = '', demoMode = false, signedIn = false, onPick }) {
+export async function openVoicePickerModal({
+  currentVoice = '',
+  pid = null,
+  demoMode = false,
+  signedIn = false,
+  onPick,
+}) {
   if (!demoMode && !signedIn) {
     toast('请先登录 B 站账号后再读取音色列表', 'warning');
     return;
   }
 
+  const hasPid = Boolean(pid);
+  const quoteMap = new Map();
+
   openModal(`
     <div class="modal-header">
-      <h2>选择配音音色（支持试听）</h2>
+      <h2>选择配音音色（免费优先 · 支持试听）</h2>
       <button class="icon-btn" id="vp-close">✕</button>
     </div>
     <div class="modal-body" style="gap:12px;">
+      <div class="notice-bar notice-info" style="margin:0;font-size:12px;">
+        <span>${
+          hasPid
+            ? '<strong>计费说明：</strong>未开始生产前换音色<strong>免费（0 积分）</strong>；已生成分镜后换音色会重录全片并按字数计费。点每个音色的「查价」可实时查看精确积分（免费/低价已置顶）。'
+            : '<strong>计费说明：</strong>新建视频选官方音色<strong>不收额外选音色费</strong>（配音统一计入分镜总报价，支持先看 <code>--estimate</code> 报价再决定）。已优先将免费/官方默认音色排在最前。'
+        }</span>
+      </div>
       <div style="display:flex;gap:8px;align-items:center;">
         <input class="input" id="vp-search" placeholder="搜索音色名称、风格（如 磁性 / 女声 / 科普 / 克隆）…" />
         <button class="btn btn-outline btn-sm" id="vp-reset">恢复默认</button>
       </div>
-      <div class="chip-list" id="vp-filter-chips">
-        <button class="filter-chip active" data-vtype="all">全部音色</button>
-        <button class="filter-chip" data-vtype="clone">我的克隆音色</button>
-        <button class="filter-chip" data-vtype="stock">官方音色</button>
+      <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap;">
+        <div class="chip-list" id="vp-filter-chips">
+          <button class="filter-chip active" data-vtype="free_first">免费优先（全部）</button>
+          <button class="filter-chip" data-vtype="free_only">仅看免费 / 官方基础</button>
+          <button class="filter-chip" data-vtype="stock">官方音色</button>
+          <button class="filter-chip" data-vtype="clone">我的克隆音色</button>
+        </div>
+        ${
+          hasPid
+            ? `<button class="btn btn-secondary btn-xs" id="vp-batch-quote">查前 5 个精确积分</button>`
+            : ''
+        }
       </div>
-      <div id="vp-list" style="display:flex;flex-direction:column;gap:8px;max-height:52vh;overflow-y:auto;padding-right:4px;">
+      <div id="vp-list" style="display:flex;flex-direction:column;gap:8px;max-height:48vh;overflow-y:auto;padding-right:4px;">
         <div class="empty-state" style="padding:24px;"><span class="spinner"></span> 正在通过 <code>hs voice ls</code> 加载音色列表…</div>
       </div>
     </div>
@@ -445,11 +580,34 @@ export async function openVoicePickerModal({ currentVoice = '', demoMode = false
   }
 
   const allVoices = res.voices;
-  let typeFilter = 'all';
+  let typeFilter = 'free_first';
+
+  const quoteOneVoice = async (vid) => {
+    if (demoMode) {
+      const target = allVoices.find((x) => String(x.id) === String(vid));
+      const pts = target?.point ?? (target?.type === 2 ? 60 : 0);
+      quoteMap.set(String(vid), { credits: pts });
+      return pts;
+    }
+    const r = await api(`/api/projects/${encodeURIComponent(pid)}/style`, {
+      method: 'POST',
+      body: { item: 'voice', value: String(vid), estimate: true },
+    });
+    if (r.ok) {
+      const pts = extractQuoteCredits(r.data);
+      quoteMap.set(String(vid), { credits: pts ?? 0, raw: r.data });
+      return pts ?? 0;
+    }
+    toast(r.error?.message || '查价失败', 'error');
+    return null;
+  };
 
   const drawList = () => {
     const kw = (document.getElementById('vp-search')?.value || '').trim().toLowerCase();
-    const filtered = allVoices.filter((v) => {
+    const sorted = sortVoicesFreeFirst(allVoices, quoteMap, hasPid);
+    const filtered = sorted.filter((v) => {
+      const pi = getVoicePriceInfo(v, quoteMap, hasPid);
+      if (typeFilter === 'free_only' && !pi.isFree) return false;
       if (typeFilter === 'clone' && v.type !== 2) return false;
       if (typeFilter === 'stock' && v.type === 2) return false;
       if (!kw) return true;
@@ -466,17 +624,26 @@ export async function openVoicePickerModal({ currentVoice = '', demoMode = false
       .map((v) => {
         const display = v.desc || v.name || String(v.id);
         const selected = String(currentVoice) === String(v.id) || String(currentVoice) === display;
+        const pi = getVoicePriceInfo(v, quoteMap, hasPid);
         return `
           <div style="border:1px solid ${selected ? 'var(--accent)' : 'var(--border)'};background:${selected ? 'var(--accent-soft)' : 'var(--bg-surface)'};border-radius:var(--radius-sm);padding:10px 12px;display:flex;flex-direction:column;gap:6px;">
             <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
               <div style="min-width:0;">
-                <strong style="font-size:13.5px;">${esc(display)}</strong>
-                <span class="mono" style="font-size:11px;color:var(--ink-muted);margin-left:6px;">#${esc(v.id)}</span>
-                ${v.type === 2 ? `<span class="badge badge-accent" style="margin-left:4px;">克隆</span>` : ''}
-                ${v.is_default ? `<span class="badge badge-success" style="margin-left:4px;">默认</span>` : ''}
+                <div style="display:flex;align-items:center;gap:5px;flex-wrap:wrap;">
+                  <strong style="font-size:13.5px;">${esc(display)}</strong>
+                  <span class="mono" style="font-size:11px;color:var(--ink-muted);">#${esc(v.id)}</span>
+                  ${pi.badgeHtml}
+                </div>
                 <div style="font-size:12px;color:var(--ink-secondary);margin-top:2px;">${esc(v.style || '通用旁白风格')}</div>
               </div>
-              <button class="btn ${selected ? 'btn-secondary' : 'btn-primary'} btn-xs vp-pick-btn" data-vid="${esc(v.id)}" data-vlabel="${esc(display)}">${selected ? '已选用' : '选用'}</button>
+              <div style="display:flex;gap:5px;flex-shrink:0;">
+                ${
+                  hasPid
+                    ? `<button class="btn btn-outline btn-xs vp-quote-btn" data-vid="${esc(v.id)}">查价</button>`
+                    : ''
+                }
+                <button class="btn ${selected ? 'btn-secondary' : 'btn-primary'} btn-xs vp-pick-btn" data-vid="${esc(v.id)}" data-vlabel="${esc(display)}">${selected ? '已选用' : '选用'}</button>
+              </div>
             </div>
             ${v.preview_url ? `<audio controls preload="none" src="${esc(v.preview_url)}" style="width:100%;height:30px;"></audio>` : ''}
           </div>`;
@@ -489,7 +656,32 @@ export async function openVoicePickerModal({ currentVoice = '', demoMode = false
         onPick?.({ id: btn.dataset.vid, label: btn.dataset.vlabel });
       };
     });
+
+    listEl.querySelectorAll('.vp-quote-btn').forEach((btn) => {
+      btn.onclick = async () => {
+        btn.disabled = true;
+        btn.textContent = '查价中…';
+        await quoteOneVoice(btn.dataset.vid);
+        drawList();
+      };
+    });
   };
+
+  document.getElementById('vp-batch-quote')?.addEventListener('click', async (e) => {
+    const btn = e.currentTarget;
+    btn.disabled = true;
+    btn.textContent = '正在询价…';
+    const top5 = sortVoicesFreeFirst(allVoices, quoteMap, hasPid).slice(0, 5);
+    for (const v of top5) {
+      if (!quoteMap.has(String(v.id))) {
+        await quoteOneVoice(v.id);
+      }
+    }
+    btn.disabled = false;
+    btn.textContent = '查前 5 个精确积分';
+    drawList();
+    toast('已完成前 5 个音色的实时积分查询（免费已置顶）', 'success');
+  });
 
   document.getElementById('vp-search').oninput = drawList;
   document.querySelectorAll('#vp-filter-chips .filter-chip').forEach((chip) => {
@@ -511,7 +703,7 @@ export async function renderVoicesView(container, ctx) {
       <div class="view-container">
         <div class="empty-state">
           <h3>登录后试听并检索配音音色库</h3>
-          <p><code>hs voice ls</code> 提供约 150 种花生官方音色以及你克隆的专属音色，支持关键词筛选与音频试听。</p>
+          <p><code>hs voice ls</code> 提供约 150 种花生官方音色以及你克隆的专属音色，支持关键词筛选、价格标注与音频试听。</p>
           <div style="display:flex;gap:10px;justify-content:center;">
             <button class="btn btn-primary" id="v-login">登录 B 站账号</button>
             <button class="btn btn-outline" id="v-demo">开启示例预览</button>
@@ -530,34 +722,41 @@ export async function renderVoicesView(container, ctx) {
     container.innerHTML = `<div class="view-container"><div class="notice-bar notice-danger">${esc(res.error)}</div></div>`;
     return;
   }
-  const voices = res.voices;
+  const voices = sortVoicesFreeFirst(res.voices, null, false);
+  let voiceFilter = 'free_first';
 
-  const draw = (kw = '') => {
-    const q = kw.trim().toLowerCase();
-    const list = voices.filter((v) => !q || `${v.id} ${v.desc} ${v.name} ${v.style}`.toLowerCase().includes(q));
+  const draw = () => {
+    const q = (document.getElementById('voice-search')?.value || '').trim().toLowerCase();
+    const list = voices.filter((v) => {
+      const pi = getVoicePriceInfo(v, null, false);
+      if (voiceFilter === 'free_only' && !pi.isFree) return false;
+      if (voiceFilter === 'clone' && v.type !== 2) return false;
+      if (voiceFilter === 'stock' && v.type === 2) return false;
+      return !q || `${v.id} ${v.desc} ${v.name} ${v.style}`.toLowerCase().includes(q);
+    });
     const listEl = document.getElementById('voices-grid');
     if (!listEl) return;
     listEl.innerHTML = list
-      .map(
-        (v) => `
-        <div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;">
-          <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
-            <div>
-              <strong style="font-size:15px;">${esc(v.desc || v.name)}</strong>
-              <div class="mono" style="font-size:11.5px;color:var(--ink-muted);">ID ${esc(v.id)} · ${esc(v.name || '')}</div>
+      .map((v) => {
+        const pi = getVoicePriceInfo(v, null, false);
+        return `
+          <div class="panel" style="padding:14px 16px;display:flex;flex-direction:column;gap:8px;">
+            <div style="display:flex;justify-content:space-between;align-items:flex-start;gap:8px;">
+              <div>
+                <strong style="font-size:15px;">${esc(v.desc || v.name)}</strong>
+                <div class="mono" style="font-size:11.5px;color:var(--ink-muted);">ID ${esc(v.id)} · ${esc(v.name || '')}</div>
+              </div>
+              <div style="display:flex;gap:4px;flex-wrap:wrap;justify-content:flex-end;">
+                ${pi.badgeHtml}
+              </div>
             </div>
-            <div style="display:flex;gap:4px;">
-              ${v.type === 2 ? `<span class="badge badge-accent">克隆音色</span>` : `<span class="badge badge-neutral">官方</span>`}
-              ${v.is_default ? `<span class="badge badge-success">默认</span>` : ''}
+            <div style="font-size:12.5px;color:var(--ink-secondary);">${esc(v.style || '通用旁白风格')}</div>
+            ${v.preview_url ? `<audio controls preload="none" src="${esc(v.preview_url)}" style="width:100%;height:34px;"></audio>` : ''}
+            <div style="display:flex;justify-content:flex-end;padding-top:4px;border-top:1px solid var(--border);">
+              <button class="btn btn-outline btn-xs voice-use-btn" data-vid="${esc(v.id)}" data-vlabel="${esc(v.desc || v.name)}">用此音色创作 →</button>
             </div>
-          </div>
-          <div style="font-size:12.5px;color:var(--ink-secondary);">${esc(v.style || '通用旁白风格')}</div>
-          ${v.preview_url ? `<audio controls preload="none" src="${esc(v.preview_url)}" style="width:100%;height:34px;"></audio>` : ''}
-          <div style="display:flex;justify-content:flex-end;padding-top:4px;border-top:1px solid var(--border);">
-            <button class="btn btn-outline btn-xs voice-use-btn" data-vid="${esc(v.id)}" data-vlabel="${esc(v.desc || v.name)}">用此音色创作 →</button>
-          </div>
-        </div>`
-      )
+          </div>`;
+      })
       .join('');
 
     listEl.querySelectorAll('.voice-use-btn').forEach((btn) => {
@@ -571,16 +770,31 @@ export async function renderVoicesView(container, ctx) {
 
   container.innerHTML = `
     <div class="view-container">
-      <div style="display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:16px;">
-        <input class="input" id="voice-search" style="max-width:320px;" placeholder="搜索音色名称、风格或 ID…" />
-        <span style="font-size:12.5px;color:var(--ink-muted);">共 ${voices.length} 个可用音色</span>
+      <div class="notice-bar notice-info" style="font-size:12.5px;">
+        <span><strong>音色积分规则：</strong>已按<strong>免费 / 官方默认优先</strong>排序。新建视频选官方基础音色免费（配音按字数计入分镜总报价，制作前可在报价单查看）；成片后再换全片音色需按字数重录，可在「项目编辑 → 外观与声音」里先点「查价」确认积分。</span>
+      </div>
+      <div style="display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:12px;margin-bottom:14px;">
+        <div class="chip-list" id="voices-page-chips">
+          <button class="filter-chip active" data-vf="free_first">免费优先（全部 ${voices.length}）</button>
+          <button class="filter-chip" data-vf="free_only">仅看免费 / 官方基础</button>
+          <button class="filter-chip" data-vf="stock">官方音色</button>
+          <button class="filter-chip" data-vf="clone">克隆音色</button>
+        </div>
+        <input class="input" id="voice-search" style="max-width:280px;" placeholder="搜索音色名称、风格或 ID…" />
       </div>
       <div class="grid-3" id="voices-grid"></div>
     </div>
   `;
 
-  draw('');
-  document.getElementById('voice-search').oninput = (e) => draw(e.target.value);
+  draw();
+  document.getElementById('voice-search').oninput = draw;
+  container.querySelectorAll('#voices-page-chips .filter-chip').forEach((chip) => {
+    chip.onclick = () => {
+      voiceFilter = chip.dataset.vf;
+      container.querySelectorAll('#voices-page-chips .filter-chip').forEach((c) => c.classList.toggle('active', c === chip));
+      draw();
+    };
+  });
 }
 
 // ══════════════════════════════════════════════════

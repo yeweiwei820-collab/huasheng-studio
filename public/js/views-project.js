@@ -1263,11 +1263,12 @@ async function renderTabStyleAndMg(el, ctx, project) {
     const inp = el.querySelector(`.style-val-input[data-key="voice"]`);
     openVoicePickerModal({
       currentVoice: inp?.value || '',
+      pid,
       demoMode: demo,
       signedIn: ctx.state.auth?.signedIn,
       onPick: ({ id, label }) => {
         if (inp) inp.value = id || '';
-        if (id) toast(`已填入音色「${label}」(${id})，点「报价」看费用或点「应用」生效`, 'info', 4000);
+        if (id) toast(`已填入音色「${label}」(${id})，点「报价」看精确积分或点「应用」生效`, 'info', 4000);
       },
     });
   });
@@ -1279,8 +1280,17 @@ async function renderTabStyleAndMg(el, ctx, project) {
       method: 'POST',
       body: { item: 'voice', value: val, estimate: true },
     });
-    if (r.ok) toast(`换音色预估：${JSON.stringify(r.data)}`, 'info', 5000);
-    else toast(r.error?.message || '报价失败', 'error');
+    if (r.ok) {
+      const d = r.data || {};
+      const pts = d.estimated_credits ?? d.estimate ?? d.point ?? d.points ?? d.cost;
+      const msg =
+        pts === 0
+          ? `更换音色「${val}」预估：0 积分（免费）`
+          : pts != null
+            ? `更换音色「${val}」预估消耗：${pts} 积分${d.note ? `（${d.note}）` : ''}`
+            : `换音色预估：${JSON.stringify(d)}`;
+      toast(msg, pts === 0 ? 'success' : 'info', 6000);
+    } else toast(r.error?.message || '报价失败', 'error');
   });
 
   el.querySelectorAll('.mg-toggle-btn').forEach((btn) => {
