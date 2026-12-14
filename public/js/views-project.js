@@ -1377,13 +1377,17 @@ async function renderTabExport(el, ctx, project) {
     api('/api/exports'),
   ]);
   const tasks = tasksRes.ok ? tasksRes.data?.tasks || [] : [];
-  const files = exportsRes.ok ? exportsRes.data?.files || [] : [];
+  const files = exportsRes.ok ? exportsRes.files || exportsRes.data?.files || [] : [];
+  const exportsDir = exportsRes.ok ? exportsRes.dir || exportsRes.data?.dir || '' : '';
 
   el.innerHTML = `
     <div class="grid-2" style="align-items:start;">
       <!-- Export MP4 -->
       <div class="panel">
-        <div class="panel-header"><h3 class="panel-title">导出 MP4 成片 (hs export · 免费)</h3></div>
+        <div class="panel-header">
+          <h3 class="panel-title">导出 MP4 成片 (hs export · 免费)</h3>
+          <button class="btn btn-outline btn-xs" id="btn-open-exports-dir" title="打开本地存放成片的文件夹">📂 打开导出文件夹</button>
+        </div>
         <div class="panel-body" style="display:flex;flex-direction:column;gap:12px;">
           <div class="field">
             <label class="field-label">导出文件名</label>
@@ -1410,21 +1414,24 @@ async function renderTabExport(el, ctx, project) {
               <div id="exp-progress-bar" style="height:100%;width:4%;background:var(--accent);transition:width 0.35s ease;"></div>
             </div>
           </div>
-          <div id="exp-result" style="font-size:13px;color:var(--ink-secondary);">导出不消耗积分，也不等同于向 B 站投稿。75 镜长视频云端合成通常需要 1–3 分钟。</div>
+          <div id="exp-result" style="font-size:13px;color:var(--ink-secondary);">导出不消耗积分，成片默认保存到 <code class="mono">${esc(exportsDir || '.exports/')}</code> 并自动触发浏览器下载。</div>
 
           ${
             files.length > 0
               ? `<div style="border-top:1px solid var(--border);padding-top:12px;">
-                  <div class="field-label" style="margin-bottom:6px;">本地已导出文件 (D:\\huasheng-studio\\.exports\\)</div>
+                  <div class="field-label" style="margin-bottom:6px;">
+                    <span>本地已导出文件 (${files.length})</span>
+                    <span class="mono" style="font-size:11px;color:var(--ink-muted);">${esc(exportsDir)}</span>
+                  </div>
                   ${files
-                    .slice(0, 8)
+                    .slice(0, 10)
                     .map(
                       (f) => `
                       <div style="display:flex;justify-content:space-between;align-items:center;padding:6px 0;border-bottom:1px solid var(--border);font-size:12.5px;gap:8px;">
                         <span class="mono" style="overflow:hidden;text-overflow:ellipsis;">${esc(f.name)}</span>
                         <div style="display:flex;align-items:center;gap:10px;flex-shrink:0;">
                           <span style="color:var(--ink-muted);">${fmtBytes(f.bytes)}</span>
-                          <a class="btn btn-primary btn-xs" href="/api/exports/download?file=${encodeURIComponent(f.name)}" download>保存到下载目录</a>
+                          <a class="btn btn-primary btn-xs" href="/api/exports/download?file=${encodeURIComponent(f.name)}" download="${esc(f.name)}">下载 MP4</a>
                         </div>
                       </div>`
                     )
@@ -1565,7 +1572,16 @@ async function renderTabExport(el, ctx, project) {
 
       setExportProgress(100, '导出并保存完成！', true);
       const savedName = dl.data?._localFile || filename;
-      toast(`MP4 导出完成：${savedName}`, 'success', 5000);
+      toast(`MP4 已保存到本地并开始浏览器下载：${savedName}`, 'success', 5500);
+      // Trigger automatic browser download into Chrome Downloads folder too
+      try {
+        const a = document.createElement('a');
+        a.href = `/api/exports/download?file=${encodeURIComponent(savedName)}`;
+        a.download = savedName;
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+      } catch {}
       await renderTabExport(el, ctx, project);
     } catch (err) {
       const wrap = document.getElementById('exp-progress-wrap');
@@ -1579,6 +1595,12 @@ async function renderTabExport(el, ctx, project) {
       if (nb) nb.disabled = false;
     }
   };
+
+  document.getElementById('btn-open-exports-dir')?.addEventListener('click', async () => {
+    const r = await api('/api/exports/open-folder', { method: 'POST' });
+    if (r.ok) toast(`已打开文件夹：${r.dir}`, 'success');
+    else toast(r.error?.message || '无法打开文件夹', 'error');
+  });
 
   const doExport = async (noWait) => {
     if (demo) return toast('示例模式：请登录 B 站后导出真实成片 MP4', 'info');

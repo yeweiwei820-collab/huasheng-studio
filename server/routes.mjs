@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import {
   runHs,
@@ -1184,7 +1185,22 @@ export async function handleApiRequest(req, res, url) {
           return { name: f, bytes: st.size, mtime: st.mtime.toISOString() };
         })
         .sort((a, b) => b.mtime.localeCompare(a.mtime));
-      return sendJson(res, 200, { ok: true, dir: EXPORTS_DIR, files });
+      return sendJson(res, 200, { ok: true, dir: EXPORTS_DIR, files, data: { dir: EXPORTS_DIR, files } });
+    }
+
+    if (method === 'POST' && pathname === '/api/exports/open-folder') {
+      try {
+        if (process.platform === 'win32') {
+          spawn('explorer.exe', [EXPORTS_DIR], { detached: true, stdio: 'ignore', windowsHide: false }).unref();
+        } else if (process.platform === 'darwin') {
+          spawn('open', [EXPORTS_DIR], { detached: true, stdio: 'ignore' }).unref();
+        } else {
+          spawn('xdg-open', [EXPORTS_DIR], { detached: true, stdio: 'ignore' }).unref();
+        }
+        return sendJson(res, 200, { ok: true, dir: EXPORTS_DIR });
+      } catch (err) {
+        return sendJson(res, 500, { ok: false, error: { code: 'OPEN_FAILED', message: err.message } });
+      }
     }
 
     if (method === 'GET' && pathname === '/api/exports/download') {
