@@ -1,0 +1,12 @@
+{
+  "name": "huasheng-studio",
+  "version": "1.0.0",
+  "description": "花生命令行 (hs CLI) 可视化视频创作工作台",
+  "type": "module",
+  "scripts": {
+    "start": "node server/index.mjs"
+  },
+  "engines": {
+    "node": ">=18.0.0"
+  }
+}
