@@ -1482,17 +1482,24 @@ async function renderTabExport(el, ctx, project) {
     </div>
   `;
 
-  const setExportProgress = (pct, label) => {
+  const setExportProgress = (pct, label, done = false) => {
     const wrap = document.getElementById('exp-progress-wrap');
     const lbl = document.getElementById('exp-progress-label');
     const pctEl = document.getElementById('exp-progress-pct');
     const bar = document.getElementById('exp-progress-bar');
     if (!wrap) return;
     wrap.classList.remove('hidden');
-    if (lbl) lbl.innerHTML = `<span class="spinner"></span> ${esc(label)}`;
+    if (lbl) {
+      lbl.innerHTML = done
+        ? `<span style="color:var(--success);font-weight:700;">✓</span> ${esc(label)}`
+        : `<span class="spinner"></span> ${esc(label)}`;
+    }
     const clamped = Math.max(4, Math.min(100, Number(pct) || 4));
     if (pctEl) pctEl.textContent = `${Math.round(clamped)}%`;
-    if (bar) bar.style.width = `${clamped}%`;
+    if (bar) {
+      bar.style.width = `${clamped}%`;
+      bar.style.background = done ? 'var(--success)' : 'var(--accent)';
+    }
   };
 
   const followAndDownloadExport = async (taskId, filename, watermark, aiMark) => {
@@ -1518,35 +1525,41 @@ async function renderTabExport(el, ctx, project) {
           throw new Error(d.summary || '云端导出失败');
         }
         const pct = d.progress ?? Math.min(92, 10 + step * 3);
-        setExportProgress(pct, d.summary || `云端正在合成 MP4（任务 ${taskId}）…`);
+        setExportProgress(pct, d.summary || `云端正在合成 MP4（任务 ${taskId}）…`, false);
         if (d.done || d.url) {
           readyUrl = d.url || null;
           break;
         }
       }
 
-      setExportProgress(96, '云端合成完成，正在下载 MP4 到本地 .exports/ 目录…');
+      setExportProgress(96, '云端合成完成，正在下载 MP4 到本地 .exports/ 目录…', false);
       const dl = await api(`/api/projects/${encodeURIComponent(pid)}/export`, {
         method: 'POST',
-        body: { taskId, filename, watermark, aiMark, noWait: false },
+        body: { taskId, filename, noWait: false },
       });
       if (!dl.ok) {
         if (readyUrl) {
-          resEl.innerHTML = `云端已合成，但本地自动下载超时。<a class="btn btn-primary btn-xs" href="${esc(readyUrl)}" target="_blank" rel="noopener">直接点击这里下载 MP4 ↗</a>`;
+          setExportProgress(100, '云端成片已就绪（可直接浏览器下载）', true);
+          resEl.innerHTML = `云端已合成完成：<a class="btn btn-primary btn-xs" href="${esc(readyUrl)}" target="_blank" rel="noopener">直接下载 MP4 ↗</a>`;
           return;
         }
         throw new Error(dl.error?.message || '下载 MP4 失败');
       }
 
-      setExportProgress(100, '导出并下载完成！');
+      setExportProgress(100, '导出并保存完成！', true);
       const savedName = dl.data?._localFile || filename;
       toast(`MP4 导出完成：${savedName}`, 'success', 5000);
       await renderTabExport(el, ctx, project);
     } catch (err) {
+      const wrap = document.getElementById('exp-progress-wrap');
+      if (wrap) wrap.classList.add('hidden');
       if (resEl) resEl.innerHTML = `<span style="color:var(--danger);">导出出错：${esc(err.message)}</span>`;
       toast(err.message || '导出失败', 'error');
-      if (runBtn) runBtn.disabled = false;
-      if (noWaitBtn) noWaitBtn.disabled = false;
+    } finally {
+      const rb = document.getElementById('btn-export-run');
+      const nb = document.getElementById('btn-export-nowait');
+      if (rb) rb.disabled = false;
+      if (nb) nb.disabled = false;
     }
   };
 

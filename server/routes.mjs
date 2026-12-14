@@ -827,10 +827,13 @@ export async function handleApiRequest(req, res, url) {
         const b = await readJsonBody(req);
         const args = ['export', '--pid', pid];
         if (b.noWait) args.push('--no-wait');
-        if (b.taskId) args.push('--task', String(b.taskId));
-        if (b.watermark) args.push('--watermark');
-        if (b.aiMark === true) args.push('--ai-mark');
-        if (b.aiMark === false) args.push('--no-ai-mark');
+        if (b.taskId) {
+          args.push('--task', String(b.taskId));
+        } else {
+          if (b.watermark) args.push('--watermark');
+          if (b.aiMark === true) args.push('--ai-mark');
+          if (b.aiMark === false) args.push('--no-ai-mark');
+        }
         const outName = safeFileName(b.filename || `huasheng-${pid}-${Date.now()}.mp4`, `huasheng-${pid}.mp4`);
         const outPath = path.join(EXPORTS_DIR, outName.endsWith('.mp4') ? outName : `${outName}.mp4`);
         args.push('--out', outPath);
